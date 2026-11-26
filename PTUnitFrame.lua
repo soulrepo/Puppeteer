@@ -1747,14 +1747,22 @@ local function PTArrowUpdater_OnUpdate()
 
         if enemy then
             local facingAngle = util.GetFacingAngle(unit)
+            if not facingAngle then
+                arrow:Hide()
+                return
+            end
             if not (PTUnit.Get(unit):GetDistance() > unitFrame:GetOutOfRangeThreshold() - 1) and 
                     (facingAngle < (math.pi * 0.5) or facingAngle > (math.pi * 1.5)) then
                 arrow:Hide()
                 return
             end
         end
-        arrow:Show()
         local cameraAngle = util.GetCameraFacingAngle(unit)
+        if not cameraAngle then
+            arrow:Hide()
+            return
+        end
+        arrow:Show()
         arrow:SetDirection(cameraAngle)
     else
         arrow:Hide()
