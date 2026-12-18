@@ -268,6 +268,75 @@ ResurrectionSpellsSet = {
     ["Rebirth"] = "DRUID"
 }
 
+-- Item IDs of the seed each Rebirth rank needs, indexed by rank:
+-- Maple, Stranglethorn, Ashwood, Hornbeam, Ironwood Seed
+local RebirthSeeds = {17034, 17035, 17036, 17037, 17038}
+local bestRebirth
+local bestRebirthDirty = true
+
+-- Call when bags or the spellbook change
+function MarkResurrectionSpellDirty()
+    bestRebirthDirty = true
+end
+
+local function FindBestRebirth()
+    local name = PTLocale.T("Rebirth")
+    local knownRanks = {} -- Rank number -> rank text as the spellbook shows it
+    local knownUnranked = false
+    local id = 1
+    while true do
+        local spellName, rank = GetSpellName(id, "spell")
+        if not spellName then
+            break
+        end
+        if spellName == name then
+            local _, _, rankNum = string.find(rank or "", "(%d+)")
+            if rankNum then
+                knownRanks[tonumber(rankNum)] = rank
+            else
+                knownUnranked = true
+            end
+        end
+        id = id + 1
+    end
+
+    local carried = {}
+    for bag = 0, NUM_BAG_FRAMES do
+        for slot = 1, GetContainerNumSlots(bag) do
+            local link = GetContainerItemLink(bag, slot)
+            if link then
+                local _, _, itemID = string.find(link, "item:(%d+)")
+                if itemID then
+                    carried[tonumber(itemID)] = true
+                end
+            end
+        end
+    end
+
+    for rank = table.getn(RebirthSeeds), 1, -1 do
+        if knownRanks[rank] and carried[RebirthSeeds[rank]] then
+            return name.."("..knownRanks[rank]..")"
+        end
+    end
+    -- Rebirth without ranks can't be matched to a seed, so cast it as is
+    if knownUnranked and not next(knownRanks) then
+        return name
+    end
+end
+
+-- Returns the resurrection spell the class should cast on a dead ally, or nil if there is none to cast.
+-- For Druids this is the highest Rebirth rank they know and carry the seed for.
+function GetResurrectionSpell(class)
+    if class ~= "DRUID" then
+        return ResurrectionSpells[class]
+    end
+    if bestRebirthDirty then
+        bestRebirth = FindBestRebirth()
+        bestRebirthDirty = false
+    end
+    return bestRebirth
+end
+
 -- The default color Blizzard uses for text
 DefaultTextColor = {1, 0.82, 0}
 

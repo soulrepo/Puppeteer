@@ -430,6 +430,9 @@ function CreateTab_Options_Casting(panel)
     local resSpell = util.ResurrectionSpells[util.GetClass("player")]
     local autoResInfo = not resSpell and "This does nothing for your class" or {"Replaces your bound spells with "..resSpell..
         " when clicking on a dead ally", "All other types of binds, such as Actions, will not be replaced"}
+    if resSpell == "Rebirth" then
+        table.insert(autoResInfo, "Uses the highest rank you carry the seed for, and doesn't replace anything if you carry none")
+    end
     factory:checkbox("Auto Resurrect", autoResInfo, "AutoResurrect")
     factory:checkbox("PVP Flag Protection", {"Stops you from casting spells on PVP flagged players if you're not flagged",
         "Attempting to cast will prompt you to make an exception",

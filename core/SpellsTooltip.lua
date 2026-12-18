@@ -314,7 +314,16 @@ function ApplySpellsTooltip(attachTo, unit, owner)
     if canReviveChampion then
         resEntry = UpdateBindingDisplay(SpecialSpellBindings[T("Revive Champion")], compost:GetTable())
     elseif canResurrect then
-        resEntry = UpdateBindingDisplay(SpecialSpellBindings[util.ResurrectionSpells[selfClass]], compost:GetTable())
+        local resSpell = util.GetResurrectionSpell(selfClass)
+        if resSpell then
+            if not SpecialSpellBindings[resSpell] then -- A ranked Rebirth gets its binding on first use
+                SpecialSpellBindings[resSpell] = {
+                    ["Type"] = "SPELL",
+                    ["Data"] = resSpell
+                }
+            end
+            resEntry = UpdateBindingDisplay(SpecialSpellBindings[resSpell], compost:GetTable())
+        end
     end
     
     --StartTiming("BindingDisplays")

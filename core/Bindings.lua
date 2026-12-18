@@ -431,7 +431,8 @@ PVPProtectMenu:SetOptions({
 
 function ShouldTriggerPVPFlagProtection(unit, spell)
     return PTOptions.PVPFlagProtection and not util.IsReallyInInstance() and UnitIsPVP(unit) and UnitIsPlayer(unit) 
-        and not UnitIsPVP("player") and PVPProtectOverrideTime < GetTime() and not util.ResurrectionSpellsSet[spell]
+        and not UnitIsPVP("player") and PVPProtectOverrideTime < GetTime()
+        and not util.ResurrectionSpellsSet[(string.gsub(spell, "%b()", ""))]
 end
 
 local Sound_Disabled = function() end
@@ -488,7 +489,7 @@ function RunBinding_Spell(binding, unit)
             and UnitAffectingCombat("player") then
                 spell = "Revive Champion"
         else
-            spell = util.ResurrectionSpells[GetClass("player")] or spell
+            spell = util.GetResurrectionSpell(GetClass("player")) or spell
         end
     end
 
