@@ -1485,12 +1485,13 @@ function GetDistanceTo(unit)
     return GetDistanceBetween("player", unit)
 end
 
+-- The player is always connected and visible, so isn't checked. Called for the whole raid 10 times per second.
 function GetDistanceBetween_SuperWow(unit1, unit2)
-    if not UnitIsConnected(unit1) or not UnitIsConnected(unit2) then
+    if (unit1 ~= "player" and not UnitIsConnected(unit1)) or not UnitIsConnected(unit2) then
         return 0
     end
 
-    if not UnitIsVisible(unit1) or not UnitIsVisible(unit2) then
+    if (unit1 ~= "player" and not UnitIsVisible(unit1)) or not UnitIsVisible(unit2) then
         return 9999
     end
 
@@ -1507,11 +1508,11 @@ function GetDistanceBetween_SuperWow(unit1, unit2)
 end
 
 function GetDistanceBetween_UnitXPSP3_Legacy(unit1, unit2)
-    if not UnitIsConnected(unit1) or not UnitIsConnected(unit2) then
+    if (unit1 ~= "player" and not UnitIsConnected(unit1)) or not UnitIsConnected(unit2) then
         return 0
     end
 
-    if not UnitIsVisible(unit1) or not UnitIsVisible(unit2) then
+    if (unit1 ~= "player" and not UnitIsVisible(unit1)) or not UnitIsVisible(unit2) then
         return 9999
     end
 
@@ -1519,11 +1520,11 @@ function GetDistanceBetween_UnitXPSP3_Legacy(unit1, unit2)
 end
 
 function GetDistanceBetween_UnitXPSP3(unit1, unit2)
-    if not UnitIsConnected(unit1) or not UnitIsConnected(unit2) then
+    if (unit1 ~= "player" and not UnitIsConnected(unit1)) or not UnitIsConnected(unit2) then
         return 0
     end
 
-    if not UnitIsVisible(unit1) or not UnitIsVisible(unit2) then
+    if (unit1 ~= "player" and not UnitIsVisible(unit1)) or not UnitIsVisible(unit2) then
         return 9999
     end
 
@@ -1531,11 +1532,11 @@ function GetDistanceBetween_UnitXPSP3(unit1, unit2)
 end
 
 function GetDistanceBetween_Vanilla(unit1, unit2)
-    if not UnitIsConnected(unit1) or not UnitIsConnected(unit2) then
+    if (unit1 ~= "player" and not UnitIsConnected(unit1)) or not UnitIsConnected(unit2) then
         return 0
     end
 
-    if not UnitIsVisible(unit1) or not UnitIsVisible(unit2) then
+    if (unit1 ~= "player" and not UnitIsVisible(unit1)) or not UnitIsVisible(unit2) then
         return 9999
     end
 
