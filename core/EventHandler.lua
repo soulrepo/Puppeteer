@@ -137,6 +137,8 @@ RegisterEventHandler("UNIT_FACTION", function()
     end
     for ui in UnitFrames(arg1) do
         ui:UpdatePVP()
+        QueueAuras(ui) -- A mind controlled unit becomes an enemy, which changes its icons and colors
+        QueueHealth(ui)
     end
 end)
 RegisterEventHandler("PLAYER_LOGOUT", function()
