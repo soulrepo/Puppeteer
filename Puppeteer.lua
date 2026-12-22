@@ -747,7 +747,7 @@ function CheckGroup()
         if unit ~= "target" then
             if exists then
                 for ui in UnitFrames(unit) do
-                    ui:Show()
+                    ui:Show(true) -- Updated below with every other shown unit frame
                 end
             else
                 for ui in UnitFrames(unit) do
@@ -757,18 +757,22 @@ function CheckGroup()
         end
     end
     for _, group in pairs(UnitFrameGroups) do
-        group:EvaluateShown()
+        group:EvaluateShown(true) -- The shown unit frames are updated below
     end
     if not superwow then -- If SuperWoW isn't present, the units may have shifted and thus require a full scan
         PTUnit.UpdateAllUnits()
     end
     for _, ui in ipairs(AllUnitFrames) do
         if ui:IsShown() then
+            ui:RefreshAuras()
+            ui:UpdatePower()
+            ui:RefreshIncomingHealing() -- Refreshes health too
             ui:UpdateRange()
             ui:UpdateSight()
-            ui:UpdateAuras()
-            ui:UpdateIncomingHealing()
+            ui:EvaluateTarget()
             ui:UpdateOutline()
+            ui:UpdateRaidMark()
+            ui:UpdatePVP()
         end
     end
     if superwow then

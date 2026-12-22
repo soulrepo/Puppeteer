@@ -86,9 +86,10 @@ function PTUnitFrameGroup:New(name, environment, units, petGroup, profile, sortB
     return obj
 end
 
-function PTUnitFrameGroup:EvaluateShown()
+-- noUpdate skips updating the unit frames, for callers which do so themselves
+function PTUnitFrameGroup:EvaluateShown(noUpdate)
     if self:CanShowInEnvironment(Puppeteer.CurrentlyInRaid and "raid" or "party") and self:ShowCondition() then
-        self:Show()
+        self:Show(noUpdate)
         self:UpdateUIPositions()
     else
         self:Hide()
@@ -137,10 +138,12 @@ function PTUnitFrameGroup:CanShowInEnvironment(environment)
     return self.environment == "all" or self.environment == environment
 end
 
-function PTUnitFrameGroup:Show()
+function PTUnitFrameGroup:Show(noUpdate)
     self.container:Show()
-    for _, ui in pairs(self.uis) do
-        ui:UpdateAll()
+    if not noUpdate then
+        for _, ui in pairs(self.uis) do
+            ui:Refresh()
+        end
     end
 end
 

@@ -22,6 +22,9 @@ PTUnit.Cached = {}
 PTUnit.Unit = nil
 
 PTUnit.AurasPopulated = false
+PTUnit.AurasDirty = false -- The auras may have changed since the last scan. Get rescans a dirty unit.
+PTUnit.AurasVersion = 0 -- Changes when the stored auras do
+PTUnit.AuraTimesChanged = false -- A timed aura was applied since the auras were stored
 -- Buff/debuff entry contents: {"name", "stacks", "texture", "index", "type", "id"(SuperWoW only)}
 PTUnit.Buffs = {} -- Array of all buffs
 PTUnit.BuffsMap = {} -- Key: Name | Value: Array of buffs with key's name
@@ -45,6 +48,13 @@ PTUnit.DisplayPVP = false -- This is not the real PVP status of the unit, this i
 PTUnit.Distance = 0
 PTUnit.InSight = true
 PTUnit.IsNew = false
+
+-- Identifies one build of a unit's auras. Never repeats, not even between units.
+local lastAurasVersion = 0
+local function nextAurasVersion()
+    lastAurasVersion = lastAurasVersion + 1
+    return lastAurasVersion
+end
 
 -- Non-GUID function
 function CreateCaches()
@@ -94,12 +104,25 @@ function UpdateAllUnits()
     end
 end
 
+-- Get the PTUnit by unit ID, or nil if there is none. Its auras may be out of date.
+-- If using SuperWoW, GUID or unit ID is accepted.
+function GetCached(unit)
+    if superwow and AllUnitsSet[unit] then
+        unit = PTGuidRoster.GetUnitGuid(unit)
+    end
+    return unit and PTUnit.Cached[unit]
+end
+
 -- Get the PTUnit by unit ID. If using SuperWoW, GUID or unit ID is accepted.
 function Get(unit)
-    if superwow and AllUnitsSet[unit] then
-        return PTUnit.Cached[PTGuidRoster.GetUnitGuid(unit)] or PTUnit
+    local cache = GetCached(unit)
+    if not cache then
+        return PTUnit
     end
-    return PTUnit.Cached[unit] or PTUnit
+    if cache.AurasDirty then
+        cache:UpdateAuras()
+    end
+    return cache
 end
 
 function GetAllUnits()
@@ -113,6 +136,7 @@ function PTUnit:New(unit)
     PTUnit.Cached[unit] = obj
     obj:AllocateAuras()
     obj.AurasPopulated = true -- To force aura fields to generate
+    obj.AurasVersion = nextAurasVersion()
     obj.IsNew = true
     obj.IsSelf = UnitIsUnit(unit, "player")
     if superwow then
@@ -157,7 +181,8 @@ function PTUnit:UpdatePVP()
         return
     end
     local shouldDisplay = UnitIsPVP(self.Unit) and (not util.IsReallyInInstance() or not UnitIsVisible(self.Unit))
-    if self.DisplayPVP ~= (shouldDisplay == 1 or shouldDisplay == true) then
+    shouldDisplay = shouldDisplay == 1 or shouldDisplay == true
+    if self.DisplayPVP ~= shouldDisplay then
         self.DisplayPVP = shouldDisplay
         return true
     end
@@ -168,7 +193,7 @@ function PTUnit:ShouldDisplayPVP()
     return self.DisplayPVP
 end
 
--- Returns true if the distance changed
+-- Returns true if the distance changed by enough to be displayed differently
 function PTUnit:UpdateDistance()
     if not self.Unit then
         return
@@ -176,7 +201,7 @@ function PTUnit:UpdateDistance()
     local prevDist = self.Distance
     self.Distance = self.IsSelf and 0 or util.GetDistanceTo(self.Unit)
 
-    return self.Distance ~= prevDist
+    return math.ceil(self.Distance) ~= math.ceil(prevDist)
 end
 
 function PTUnit:GetDistance()
@@ -230,97 +255,183 @@ function PTUnit:AllocateAuras()
     self.TrackedDebuffTypes = compost:GetTable()
 end
 
+-- Aura tables have their own pool: a scan needs dozens, and taking one from Compost shifts its whole cache
+local pool = {}
+local poolSize = 0
+
+local function takeTable()
+    if poolSize == 0 then
+        return {}
+    end
+    local t = pool[poolSize]
+    pool[poolSize] = nil
+    poolSize = poolSize - 1
+    return t
+end
+
+local function giveTable(t)
+    for k in pairs(t) do
+        t[k] = nil
+    end
+    table.setn(t, 0)
+    poolSize = poolSize + 1
+    pool[poolSize] = t
+end
+
+-- Empties a map or array, pooling the tables in it
+local function giveContents(t)
+    for k, v in pairs(t) do
+        giveTable(v)
+        t[k] = nil
+    end
+    table.setn(t, 0)
+end
+
+local function clearSet(t)
+    for k in pairs(t) do
+        t[k] = nil
+    end
+end
+
 function PTUnit:ClearAuras()
     if not self.AurasPopulated or self == PTUnit then
         return
     end
-    compost:Reclaim(self.Buffs, 1)
-    compost:Reclaim(self.BuffsMap, 1)
-    compost:Erase(self.BuffsIDSet)
-    compost:Reclaim(self.Debuffs, 1)
-    compost:Reclaim(self.DebuffsMap, 1)
-    compost:Erase(self.DebuffsIDSet)
-    compost:Reclaim(self.TypedDebuffs, 1)
-    compost:Erase(self.AfflictedDebuffTypes)
-    compost:Erase(self.TrackedDebuffTypes)
-    self.Buffs = compost:GetTable()
-    self.BuffsMap = compost:GetTable()
-    self.Debuffs = compost:GetTable()
-    self.DebuffsMap = compost:GetTable()
-    self.TypedDebuffs = compost:GetTable()
+    giveContents(self.Buffs) -- The maps' arrays hold the same aura tables, so those are only pooled here
+    giveContents(self.BuffsMap)
+    clearSet(self.BuffsIDSet)
+    giveContents(self.Debuffs)
+    giveContents(self.DebuffsMap)
+    clearSet(self.DebuffsIDSet)
+    giveContents(self.TypedDebuffs)
+    clearSet(self.AfflictedDebuffTypes)
+    clearSet(self.TrackedDebuffTypes)
     self.HasHealingModifier = false
     self.AurasPopulated = false
     self.HasImportantDebuff = false
+    self.AurasVersion = nextAurasVersion()
+end
+
+-- The last scan of a unit's auras, by index
+local buffTextures, buffStacks, buffIDs = {}, {}, {}
+local debuffTextures, debuffStacks, debuffTypes, debuffIDs = {}, {}, {}, {}
+
+-- Whether the auras scanned are the ones already stored. Without IDs this can't be told apart, so it's always false.
+local function matchesScan(auras, count, textures, stacks, ids, types)
+    if table.getn(auras) ~= count then
+        return false
+    end
+    for i = 1, count do
+        local aura = auras[i]
+        if not ids[i] or aura.id ~= ids[i] or aura.stacks ~= stacks[i] or aura.texture ~= textures[i]
+                or (types and aura.type ~= types[i]) then
+            return false
+        end
+    end
+    return true
 end
 
 local claimedAuras = {}
+
+-- The timed aura an aura of the ID gets, being the one that lasts the longest and isn't taken yet
+local function claimAuraTime(auraTimes, time)
+    local auraTime
+    local highestDuration = -100
+    for owner, aura in pairs(auraTimes) do
+        local timeLeft = aura.endTime - time
+        if not claimedAuras[aura] and timeLeft > highestDuration then
+            auraTime = aura
+            highestDuration = timeLeft
+        end
+    end
+    if auraTime then
+        claimedAuras[auraTime] = 1
+    end
+    return auraTime
+end
+
+local function storeAura(auras, map, idSet, name, index, texture, stacks, type, id, time)
+    local aura = takeTable()
+    aura.name = name
+    aura.index = index
+    aura.texture = texture
+    aura.stacks = stacks
+    aura.type = type
+    aura.id = id
+    aura.time = time
+    if not map[name] then
+        map[name] = takeTable()
+    end
+    if id ~= nil then
+        idSet[id] = true
+    end
+    table.insert(map[name], aura)
+    table.insert(auras, aura)
+    return aura
+end
+
+-- Rescans the unit's auras. If they're the same as before, the stored ones and their version are kept.
 function PTUnit:UpdateAuras()
     local unit = self.Unit
 
     if not unit then
         return
     end
+    self.AurasDirty = false
 
     Puppeteer.StartTiming("PTUnitAuraUpdate")
 
-    self:ClearAuras()
-
     if not UnitExists(unit) then
+        self:ClearAuras()
         Puppeteer.EndTiming("PTUnitAuraUpdate")
         return
     end
 
-    local buffs = self.Buffs
-    local buffsMap = self.BuffsMap
-    local buffsIDSet = self.BuffsIDSet
-    local time = GetTime()
+    local buffCount = 0
     for index = 1, 32 do
         local texture, stacks, id = UnitBuff(unit, index)
         if not texture then
             break
         end
-        local name, type = GetAuraInfo(unit, index, "Buff", id)
-        if PuppeteerSettings.TrackedHealingBuffs[name] then
-            self.HasHealingModifier = true
-        end
-        local auraTime = nil
-        if id and self.AuraTimes[id] then
-            local auraTimes = self.AuraTimes[id]
-            local highestDuration = -100
-            for owner, aura in pairs(auraTimes) do
-                local timeLeft = aura.endTime - time
-                if not claimedAuras[aura] and timeLeft > highestDuration then
-                    auraTime = aura
-                    highestDuration = timeLeft
-                end
-            end
-            if auraTime then
-                claimedAuras[auraTime] = 1
-            end
-        end
-        local buff = compost:AcquireHash("name", name, "index", index, "texture", texture, "stacks", stacks, "type", type, "id", id, "time", auraTime)
-        if not buffsMap[name] then
-            buffsMap[name] = compost:GetTable()
-        end
-        if id ~= nil then
-            buffsIDSet[id] = true
-        end
-        table.insert(buffsMap[name], buff)
-        table.insert(buffs, buff)
+        buffCount = index
+        buffTextures[index], buffStacks[index], buffIDs[index] = texture, stacks, id
     end
-
-    local afflictedDebuffTypes = self.AfflictedDebuffTypes
-    local trackedDebuffTypes = self.TrackedDebuffTypes
-    local debuffs = self.Debuffs
-    local debuffsMap = self.DebuffsMap
-    local debuffsIDSet = self.DebuffsIDSet
-    local typedDebuffs = self.TypedDebuffs -- Dispellable debuffs
+    local debuffCount = 0
     for index = 1, 16 do
         local texture, stacks, type, id = UnitDebuff(unit, index)
         if not texture then
             break
         end
-        type = type or ""
+        debuffCount = index
+        debuffTextures[index], debuffStacks[index], debuffTypes[index], debuffIDs[index] = texture, stacks, type or "", id
+    end
+
+    if self.AurasPopulated and not self.AuraTimesChanged
+            and matchesScan(self.Buffs, buffCount, buffTextures, buffStacks, buffIDs)
+            and matchesScan(self.Debuffs, debuffCount, debuffTextures, debuffStacks, debuffIDs, debuffTypes) then
+        Puppeteer.EndTiming("PTUnitAuraUpdate")
+        return
+    end
+    self:ClearAuras()
+    self.AuraTimesChanged = false
+    self.AurasVersion = nextAurasVersion()
+
+    local time = GetTime()
+    local auraTimes = self.AuraTimes
+    for index = 1, buffCount do
+        local id = buffIDs[index]
+        local name, type = GetAuraInfo(unit, index, "Buff", id)
+        if PuppeteerSettings.TrackedHealingBuffs[name] then
+            self.HasHealingModifier = true
+        end
+        storeAura(self.Buffs, self.BuffsMap, self.BuffsIDSet, name, index, buffTextures[index], buffStacks[index], type, id,
+            id and auraTimes[id] and claimAuraTime(auraTimes[id], time) or nil)
+    end
+
+    local typedDebuffs = self.TypedDebuffs -- Dispellable debuffs
+    for index = 1, debuffCount do
+        local id = debuffIDs[index]
+        local type = debuffTypes[index]
         local name = GetAuraInfo(unit, index, "Debuff", id)
         if PuppeteerSettings.TrackedHealingDebuffs[name] then
             self.HasHealingModifier = true
@@ -328,40 +439,18 @@ function PTUnit:UpdateAuras()
         if PuppeteerSettings.ImportantDebuffs[name] then
             self.HasImportantDebuff = true
         end
-        local auraTime = nil
-        if id and self.AuraTimes[id] then
-            local auraTimes = self.AuraTimes[id]
-            local highestDuration = -100
-            for owner, aura in pairs(auraTimes) do
-                local timeLeft = aura.endTime - time
-                if not claimedAuras[aura] and timeLeft > highestDuration then
-                    auraTime = aura
-                    highestDuration = timeLeft
-                end
-            end
-            if auraTime then
-                claimedAuras[auraTime] = 1
-            end
-        end
-        local debuff = compost:AcquireHash("name", name, "index", index, "texture", texture, "stacks", stacks, "type", type, "id", id, "time", auraTime)
-        if not debuffsMap[name] then
-            debuffsMap[name] = compost:GetTable()
-        end
-        if id ~= nil then
-            debuffsIDSet[id] = true
-        end
-        table.insert(debuffsMap[name], debuff)
+        local debuff = storeAura(self.Debuffs, self.DebuffsMap, self.DebuffsIDSet, name, index, debuffTextures[index],
+            debuffStacks[index], type, id, id and auraTimes[id] and claimAuraTime(auraTimes[id], time) or nil)
         if type ~= "" then
-            afflictedDebuffTypes[type] = 1
+            self.AfflictedDebuffTypes[type] = 1
             if not PuppeteerSettings.IgnoredDispellableDebuffs[name] then
-                trackedDebuffTypes[type] = 1
+                self.TrackedDebuffTypes[type] = 1
             end
             if not typedDebuffs[type] then
-                typedDebuffs[type] = compost:GetTable()
+                typedDebuffs[type] = takeTable()
             end
             table.insert(typedDebuffs[type], debuff)
         end
-        table.insert(debuffs, debuff)
     end
     self.AurasPopulated = true
     util.ClearTable(claimedAuras)
@@ -457,9 +546,10 @@ function PTUnit:ApplyTimedAura(spellName, spellID, owner, duration, isNampower)
     self.AuraTimes[spellID][owner] = entry
     self.AuraTimesByName[spellName] = entry
 
-    self:UpdateAuras()
+    self.AurasDirty = true
+    self.AuraTimesChanged = true
     for ui in Puppeteer.UnitFrames(self.Unit) do
-        ui:UpdateAuras()
+        Puppeteer.QueueAuras(ui)
     end
 end
 

@@ -43,7 +43,7 @@ RegisterEventHandler({"UNIT_HEALTH", "UNIT_MAXHEALTH"}, function()
         return
     end
     for ui in UnitFrames(unit) do
-        ui:UpdateHealth()
+        QueueHealth(ui)
     end
 end)
 RegisterEventHandler({"UNIT_MANA", "UNIT_RAGE", "UNIT_ENERGY", "UNIT_FOCUS", "UNIT_MAXMANA", "UNIT_DISPLAYPOWER"}, function()
@@ -53,11 +53,11 @@ RegisterEventHandler({"UNIT_MANA", "UNIT_RAGE", "UNIT_ENERGY", "UNIT_FOCUS", "UN
     end
 
     for ui in UnitFrames(unit) do
-        ui:UpdatePower()
+        QueuePower(ui)
     end
     
     if unit == "player" then
-        ReapplySpellsTooltip()
+        QueueSpellsTooltip()
     end
 end)
 RegisterEventHandler("UNIT_AURA", function()
@@ -68,19 +68,22 @@ RegisterEventHandler("UNIT_AURA", function()
     if unit == "player" then
         util.MarkSpellCostCacheDirty()
     end
-    PTUnit.Get(unit):UpdateAuras()
+    local cache = PTUnit.GetCached(unit)
+    if cache then
+        cache.AurasDirty = true
+    end
     for ui in UnitFrames(unit) do
-        ui:UpdateAuras()
-        ui:UpdateHealth() -- Update health because there may be an aura that changes health bar color
+        QueueAuras(ui)
+        QueueHealth(ui) -- Update health because there may be an aura that changes health bar color
     end
 end)
 RegisterEventHandler({"PARTY_MEMBERS_CHANGED", "RAID_ROSTER_UPDATE"}, function()
-    CheckGroupThrottled()
+    QueueGroupCheck()
 end)
 RegisterEventHandler({"UNIT_PET", "PLAYER_PET_CHANGED"}, function()
     local unit = arg1
     if IsRelevantUnit(unit) then
-        CheckGroupThrottled()
+        QueueGroupCheck()
     end
 end)
 RegisterEventHandler("PLAYER_TARGET_CHANGED", function()
@@ -110,6 +113,10 @@ RegisterEventHandler("PLAYER_TARGET_CHANGED", function()
 end)
 RegisterEventHandler("SPELLS_CHANGED", function()
     PuppeteerSettings.UpdateTrackedDebuffTypes()
+    for _, ui in ipairs(AllUnitFrames) do -- The tracked debuff types decide which icons and colors show
+        ui.shownAuras = nil
+        ui.shownHealth = nil
+    end
     util.MarkSpellCostCacheDirty()
     util.MarkResurrectionSpellDirty()
 end)

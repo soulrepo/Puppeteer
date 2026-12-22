@@ -140,10 +140,12 @@ function PTUnitFrame:GetContainer()
     return self.container
 end
 
-function PTUnitFrame:Show()
+function PTUnitFrame:Show(noUpdate)
     self.container:Show()
     self.rootContainer:Show()
-    self:UpdateAll()
+    if not noUpdate then
+        self:UpdateAll()
+    end
 end
 
 function PTUnitFrame:Hide()
@@ -169,6 +171,19 @@ function PTUnitFrame:RegisterClicks()
     for _, button in ipairs(self.auraButtons) do
         button:RegisterForClicks(unpack(buttons))
     end
+end
+
+-- Same as UpdateAll, but keeps the auras and health that are already displayed correctly
+function PTUnitFrame:Refresh()
+    self:RefreshAuras()
+    self:RefreshHealth()
+    self:UpdatePower()
+    self:UpdateRange()
+    self:UpdateSight()
+    self:EvaluateTarget()
+    self:UpdateOutline()
+    self:UpdateRaidMark()
+    self:UpdatePVP()
 end
 
 function PTUnitFrame:UpdateAll()
@@ -377,6 +392,21 @@ function PTUnitFrame:SetIncomingHealing(incomingHealing, incomingDirectHealing)
     self:UpdateHealth()
 end
 
+-- Redraws the health if the incoming healing or anything else of it is out of date
+function PTUnitFrame:RefreshIncomingHealing()
+    if PTHealPredict then
+        local _, guid = UnitExists(self:GetUnit())
+        local healing, directHealing = PTHealPredict.GetIncomingHealing(guid)
+        if healing == self.incomingHealing and (directHealing or healing) == self.incomingDirectHealing then
+            self:RefreshHealth()
+        else
+            self:SetIncomingHealing(healing, directHealing)
+        end
+    else
+        self:UpdateIncomingHealing()
+    end
+end
+
 function PTUnitFrame:UpdateIncomingHealing()
     if PTHealPredict then
         local _, guid = UnitExists(self:GetUnit())
@@ -445,7 +475,22 @@ function PTUnitFrame:ColorizeText(inputText, color)
     return inputText
 end
 
+-- Redraws the health if what's displayed is out of date. Units that are dead, ghosts or offline are always redrawn.
+function PTUnitFrame:RefreshHealth()
+    local unit = self.unit
+    if self.shownHealth and UnitHealth(unit) == self.shownHealth and UnitHealthMax(unit) == self.shownMaxHealth
+            and self:GetCache().AurasVersion == self.shownHealthAuras and UnitName(unit) == self.shownName
+            and UnitIsConnected(unit) and not UnitIsGhost(unit) and UnitCanAttack("player", unit) == self.shownHealthEnemy
+            and UnitIsCharmed(unit) == self.shownCharmed then
+        self.healthDirty = false
+        return
+    end
+    self:UpdateHealth()
+end
+
 function PTUnitFrame:UpdateHealth()
+    self.healthDirty = false
+    self.shownHealth = nil
     local fake = self:IsFake()
     if not UnitExists(self.unit) and not fake then
         if self.isCustomUnit or self.unit == "target" then
@@ -597,6 +642,14 @@ function PTUnitFrame:UpdateHealth()
         missingHealthText:SetText(missingText)
 
         self:SetHealthBarValue(currentHealth / maxHealth)
+        if not fake then
+            self.shownHealth = currentHealth
+            self.shownMaxHealth = maxHealth
+            self.shownHealthAuras = self:GetCache().AurasVersion
+            self.shownName = unitName
+            self.shownHealthEnemy = enemy
+            self.shownCharmed = UnitIsCharmed(unit)
+        end
 
         local healthPercent = (currentHealth / maxHealth) * 100
         if healthPercent < self.lastHealthPercent - profile.FlashThreshold and not self:IsEnemy() then
@@ -734,6 +787,7 @@ function PTUnitFrame:GetDebuffColor()
 end
 
 function PTUnitFrame:UpdatePower()
+    self.powerDirty = false
     local profile = self:GetProfile()
     local unit = self.unit
     local powerBar = self.powerBar
@@ -1019,19 +1073,69 @@ local enemyDebuffSorter = function(a, b)
     end
     return (a.time.startTime + a.time.duration) < (b.time.startTime + b.time.duration)
 end
+-- Redraws the auras if they aren't what's displayed already
+function PTUnitFrame:RefreshAuras()
+    if self.shownAuras == self:GetCache().AurasVersion and self.shownAurasEnemy == self:IsEnemy()
+            and self.shownAurasInCombat == UnitAffectingCombat("player") then
+        self.aurasDirty = false
+        return
+    end
+    self:UpdateAuras()
+end
+
+local function showsAura(component, aura, type)
+    local time = aura.time
+    return component.frame.auraType == type and component.shownTexture == aura.texture
+        and component.shownStacks == aura.stacks and component.shownName == aura.name and component.shownType == aura.type
+        and component.shownStart == (time and time.startTime) and component.shownDuration == (time and time.duration)
+        and component.shownOwner == (time and time.owner)
+end
+
+-- If the icons displayed are the ones these auras need, points them at the auras and returns true
+function PTUnitFrame:ReuseAuras(buffs, debuffs, yOffset, size, spacing)
+    local icons = self.auraIcons
+    local buffCount = table.getn(buffs)
+    local count = buffCount + table.getn(debuffs)
+    if table.getn(icons) ~= count then
+        return false
+    end
+    if count == 0 then
+        return true
+    end
+    if self.iconsBuffCount ~= buffCount or self.iconsYOffset ~= yOffset or self.iconsSize ~= size
+            or self.iconsSpacing ~= spacing or self.iconsEnemy ~= self.shownAurasEnemy then
+        return false
+    end
+    for i = 1, count do
+        local isBuff = i <= buffCount
+        if not showsAura(icons[i], isBuff and buffs[i] or debuffs[i - buffCount], isBuff and "Buff" or "Debuff") then
+            return false
+        end
+    end
+    for i = 1, count do
+        local aura = i <= buffCount and buffs[i] or debuffs[i - buffCount]
+        local frame = icons[i].frame
+        frame.auraData = aura
+        frame.auraIndex = aura.index
+    end
+    return true
+end
+
 function PTUnitFrame:UpdateAuras()
     Puppeteer.StartTiming("UFUpdateAuras")
     local profile = self:GetProfile()
     local unit = self.unit
     local enemy = self:IsEnemy()
-
-    self:ReleaseAuras()
+    local cache = self:GetCache()
+    self.aurasDirty = false
+    self.shownAuras = cache.AurasVersion
+    self.shownAurasEnemy = enemy
+    self.shownAurasInCombat = UnitAffectingCombat("player")
 
     if profile.AuraTracker.Height < 1 then
+        self:ReleaseAuras()
         return
     end
-
-    local cache = self:GetCache()
 
     if cache.HasImportantDebuff then
         if not self.highlightBorder then
@@ -1103,18 +1207,26 @@ function PTUnitFrame:UpdateAuras()
         spacing = (auraSize / origSize) * origSpacing
     end
 
-    local xOffset = 0
     local yOffset = profile.TrackedAurasAlignment == "TOP" and 0 or origSize - auraSize
-    for _, buff in ipairs(buffs) do
-        local aura = self:GetUnusedAura()
-        self:CreateAura(aura, buff, xOffset, -yOffset, "Buff", auraSize)
-        xOffset = xOffset + auraSize + spacing
-    end
-    xOffset = 0
-    for _, debuff in ipairs(debuffs) do
-        local aura = self:GetUnusedAura()
-        self:CreateAura(aura, debuff, xOffset, -yOffset, "Debuff", auraSize)
-        xOffset = xOffset - auraSize - spacing
+    if not self:ReuseAuras(buffs, debuffs, yOffset, auraSize, spacing) then
+        self:ReleaseAuras()
+        local xOffset = 0
+        for _, buff in ipairs(buffs) do
+            local aura = self:GetUnusedAura()
+            self:CreateAura(aura, buff, xOffset, -yOffset, "Buff", auraSize)
+            xOffset = xOffset + auraSize + spacing
+        end
+        xOffset = 0
+        for _, debuff in ipairs(debuffs) do
+            local aura = self:GetUnusedAura()
+            self:CreateAura(aura, debuff, xOffset, -yOffset, "Debuff", auraSize)
+            xOffset = xOffset - auraSize - spacing
+        end
+        self.iconsBuffCount = table.getn(buffs)
+        self.iconsYOffset = yOffset
+        self.iconsSize = auraSize
+        self.iconsSpacing = spacing
+        self.iconsEnemy = enemy
     end
     compost:Reclaim(buffs)
     compost:Reclaim(debuffs)
@@ -1206,6 +1318,13 @@ function PTUnitFrame:CreateAura(component, aura, xOffset, yOffset, type, size)
     frame.auraData = aura
     frame.auraIndex = aura.index
     frame.auraType = type
+    component.shownTexture = aura.texture
+    component.shownStacks = stacks
+    component.shownName = name
+    component.shownType = aura.type
+    component.shownStart = aura.time and aura.time.startTime
+    component.shownDuration = aura.time and aura.time.duration
+    component.shownOwner = aura.time and aura.time.owner
 
     local icon = component.icon
     icon:SetAllPoints(frame)
@@ -1489,6 +1608,7 @@ function PTUnitFrame:Initialize()
 end
 
 function PTUnitFrame:SizeElements()
+    self.positionedHealthProps = nil
     local profile = self:GetProfile()
     local width = profile.Width
     local healthBarHeight = profile.HealthBarHeight
@@ -1586,6 +1706,12 @@ function PTUnitFrame:AdjustHealthPosition()
     local healthTextProps = (self:ShouldShowMissingHealth() and not profile.MissingHealthInline) and 
         healthTexts.WithMissing or healthTexts.Normal
     local missingHealthTextProps = healthTexts.Missing
+
+    if self.positionedHealthProps == healthTextProps and self.positionedPressed == self.pressed then
+        return
+    end
+    self.positionedHealthProps = healthTextProps
+    self.positionedPressed = self.pressed
 
     local xOffset, yOffset
     if self.pressed then

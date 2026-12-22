@@ -59,6 +59,7 @@ gui\component\uf\Arrow.lua
 
 Puppeteer.lua
 core\SpellsTooltip.lua
+core\UpdateQueue.lua
 core\EventHandler.lua
 core\UnitTracker.lua
 core\Command.lua

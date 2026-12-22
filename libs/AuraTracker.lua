@@ -169,9 +169,13 @@ local aoeClassAuras = PTUtil.ToSet({
 PTLocale.Keys(aoeClassAuras)
 
 local function applyTimedAura(spellName, id, owner, units, duration)
+    if not units then
+        return
+    end
     for _, unit in ipairs(units) do
-        if PTUnit.Get(unit) then
-            PTUnit.Get(unit):ApplyTimedAura(spellName, id, owner, duration or trackedCastedAuras[spellName], duration ~= nil)
+        local cache = PTUnit.GetCached(unit)
+        if cache then
+            cache:ApplyTimedAura(spellName, id, owner, duration or trackedCastedAuras[spellName], duration ~= nil)
         end
     end
 end
@@ -234,7 +238,10 @@ nampowerAuraFrame:SetScript("OnEvent", function()
     if duration <= 0 then
         return
     end
-    applyTimedAura(GetSpellRecField(spellID, "name"), spellID, caster, {target}, duration / 1000)
+    local cache = PTUnit.GetCached(target)
+    if cache then
+        cache:ApplyTimedAura(GetSpellRecField(spellID, "name"), spellID, caster, duration / 1000, true)
+    end
 end)
 
 local inspirationTracker = CreateFrame("Frame", "PTInspirationTracker")
@@ -247,8 +254,9 @@ inspirationTracker:SetScript("OnEvent", function()
     local spellName = GetSpellRecField(spellID, "name")
 
     if crit == 1 and inspirationProcSpells[spellName] then
-        if PTUnit.Get(target) then
-            PTUnit.Get(target):ApplyTimedAura(spellName, 15359, caster, 15, true)
+        local cache = PTUnit.GetCached(target)
+        if cache then
+            cache:ApplyTimedAura(spellName, 15359, caster, 15, true)
         end
     end
 end)

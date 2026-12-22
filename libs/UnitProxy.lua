@@ -81,9 +81,8 @@ function UpdateUnitTypeFrames(unitType)
         local guid = CustomUnitGUIDMap[unit]
         for ui in Puppeteer.UnitFrames(unit) do
             if guid then
-                ui:Show()
                 ui.guidUnit = guid
-                ui:UpdateAll()
+                ui:Show()
                 ui:UpdateIncomingHealing()
             else
                 ui:Hide()
@@ -104,9 +103,8 @@ function UpdateUnitFrames(unit)
     local guid = CustomUnitGUIDMap[unit]
     for ui in Puppeteer.UnitFrames(unit) do
         if guid then
-            ui:Show()
             ui.guidUnit = guid
-            ui:UpdateAll()
+            ui:Show()
         else
             ui:Hide()
             ui.guidUnit = nil
