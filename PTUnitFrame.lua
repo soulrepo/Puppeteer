@@ -5,7 +5,6 @@ local _G = getfenv(0)
 local PT = Puppeteer
 local util = PTUtil
 local colorize = util.Colorize
-local compost = AceLibrary("Compost-2.0")
 
 PTUnitFrame.owningGroup = nil
 
@@ -33,7 +32,8 @@ PTUnitFrame.scrollingHealFrame = nil -- Unimplemented
 PTUnitFrame.auraIconPool = {} -- array: {"frame", "icon", "stackText"}
 PTUnitFrame.auraButtonPool = {}
 PTUnitFrame.auraButtons = {}
-PTUnitFrame.auraIcons = {} -- array: {"frame", "icon", "stackText", "button"}
+PTUnitFrame.buffIcons = {} -- array: {"frame", "icon", "stackText", "button"}
+PTUnitFrame.debuffIcons = {}
 
 PTUnitFrame.targetOutline = nil
 
@@ -60,7 +60,7 @@ PTUnitFrame.fakeStats = {} -- Used for displaying a fake party/raid
 
 function PTUnitFrame:New(unit, isCustomUnit)
     local obj = setmetatable({unit = unit, isCustomUnit = isCustomUnit, auraIconPool = {}, auraButtonPool = {}, 
-        auraButtons = {}, auraIcons = {}, fakeStats = PTUnitFrame.GenerateFakeStats()}, self)
+        auraButtons = {}, buffIcons = {}, debuffIcons = {}, fakeStats = PTUnitFrame.GenerateFakeStats()}, self)
     return obj
 end
 
@@ -198,6 +198,14 @@ function PTUnitFrame:UpdateAll()
     self:UpdatePVP()
 end
 
+-- Sets the text of a font string whose text is only set through this
+local function setText(fontString, text)
+    if fontString.shownText ~= text then
+        fontString.shownText = text
+        fontString:SetText(text)
+    end
+end
+
 function PTUnitFrame:GetShowDistanceThreshold()
     local threshold = self:GetProfile().ShowDistanceThreshold
     return self:IsEnemy() and threshold.Hostile or threshold.Friendly
@@ -257,17 +265,19 @@ function PTUnitFrame:UpdateRangeText()
             end
         end
     end
-    distanceText:SetText(text)
+    setText(distanceText, text)
 end
 
-function PTUnitFrame:UpdateOpacity()
+function PTUnitFrame:UpdateOpacity(currentHealth, maxHealth)
     local profile = self:GetProfile()
+    currentHealth = currentHealth or self:GetCurrentHealth()
+    maxHealth = maxHealth or self:GetMaxHealth()
     
     local alpha = 1
     if not self.inRange then
         alpha = alpha * (profile.OutOfRangeOpacity / 100)
     end
-    if profile.AlertPercent < math.ceil((self:GetCurrentHealth() / self:GetMaxHealth()) * 100) and 
+    if profile.AlertPercent < math.ceil((currentHealth / maxHealth) * 100) and 
             table.getn(self:GetAfflictedDebuffTypes()) == 0 then
         alpha = alpha * (profile.NotAlertedOpacity / 100)
     end
@@ -448,13 +458,13 @@ function PTUnitFrame:GetMaxPower()
     return UnitManaMax(self.unit)
 end
 
-function PTUnitFrame:ShouldShowMissingHealth()
+function PTUnitFrame:ShouldShowMissingHealth(currentHealth, maxHealth)
     local profile = self:GetProfile()
-    local currentHealth = self:GetCurrentHealth()
+    currentHealth = currentHealth or self:GetCurrentHealth()
     if currentHealth == 0 then
         return false
     end
-    local missingHealth = self:GetMaxHealth() - currentHealth
+    local missingHealth = (maxHealth or self:GetMaxHealth()) - currentHealth
     return (missingHealth > 0 or profile.AlwaysShowMissingHealth) and profile.MissingHealthDisplay ~= "Hidden" 
                 and (profile.ShowEnemyMissingHealth or not self:IsEnemy()) 
                 and not UnitIsGhost(self.unit) and (UnitIsConnected(self.unit) or self:IsFake())
@@ -479,11 +489,16 @@ end
 function PTUnitFrame:RefreshHealth()
     local unit = self.unit
     if self.shownHealth and UnitHealth(unit) == self.shownHealth and UnitHealthMax(unit) == self.shownMaxHealth
-            and self:GetCache().AurasVersion == self.shownHealthAuras and UnitName(unit) == self.shownName
-            and UnitIsConnected(unit) and not UnitIsGhost(unit) and UnitCanAttack("player", unit) == self.shownHealthEnemy
-            and UnitIsCharmed(unit) == self.shownCharmed then
-        self.healthDirty = false
-        return
+            and UnitName(unit) == self.shownName and UnitIsConnected(unit) and not UnitIsGhost(unit) then
+        local cache = self:GetCache()
+        local enemy = self:IsEnemy()
+        if enemy == self.shownHealthEnemy and UnitIsCharmed(unit) == self.shownCharmed
+                and self:GetTrackedDebuffType(enemy) == self.shownDebuffType
+                and cache:HasBuffIDOrName(5384, "Feign Death") == self.shownFeign
+                and cache:HasBuffIDOrName(27827, "Spirit of Redemption") == self.shownSpirit then
+            self.healthDirty = false
+            return
+        end
     end
     self:UpdateHealth()
 end
@@ -494,15 +509,15 @@ function PTUnitFrame:UpdateHealth()
     local fake = self:IsFake()
     if not UnitExists(self.unit) and not fake then
         if self.isCustomUnit or self.unit == "target" then
-            self.healthText:SetText(colorize(self.unit ~= "target" and "Too Far" or "", 0.7, 0.7, 0.7))
-            self.missingHealthText:SetText("")
+            setText(self.healthText, colorize(self.unit ~= "target" and "Too Far" or "", 0.7, 0.7, 0.7))
+            setText(self.missingHealthText, "")
             self:SetHealthBarValue(0)
             self.powerBar:SetValue(0)
             self:UpdateOpacity()
             self:AdjustHealthPosition()
         end
         if self.unit == "target" then
-            self.nameText:SetText("")
+            setText(self.nameText, "")
         end
         return
     end
@@ -516,15 +531,14 @@ function PTUnitFrame:UpdateHealth()
     
     local unitName = self:GetName()
 
-    self:UpdateOpacity() -- May be changed further down
+    self:UpdateOpacity(currentHealth, maxHealth) -- Before the bars, since it overwrites the opacity of what's in the container
 
     if not UnitIsConnected(unit) and (not fake or not fakeOnline) then
-        self.nameText:SetText(self:ColorizeText(unitName, profile.NameText.Color))
-        self.healthText:SetText(colorize("Offline", 0.7, 0.7, 0.7))
-        self.missingHealthText:SetText("")
+        setText(self.nameText, self:ColorizeText(unitName, profile.NameText.Color))
+        setText(self.healthText, colorize("Offline", 0.7, 0.7, 0.7))
+        setText(self.missingHealthText, "")
         self:SetHealthBarValue(0)
         self.powerBar:SetValue(0)
-        self:UpdateOpacity()
         self:AdjustHealthPosition()
         return
     end
@@ -558,10 +572,12 @@ function PTUnitFrame:UpdateHealth()
             end
         end
     end
-    self.nameText:SetText(nameText)
+    setText(self.nameText, nameText)
 
     local healthText = self.healthText
     local missingHealthText = self.missingHealthText
+
+    local showMissing
 
     -- Set Health Status
     if currentHealth <= 0 then -- Unit Dead
@@ -583,8 +599,8 @@ function PTUnitFrame:UpdateHealth()
             text = "Feign"
         end
 
-        healthText:SetText(text)
-        missingHealthText:SetText("")
+        setText(healthText, text)
+        setText(missingHealthText, "")
         self:SetHealthBarValue(0)
         self.powerBar:SetValue(0)
         if self.lastHealthPercent > 0 and not self:IsEnemy() then
@@ -594,8 +610,8 @@ function PTUnitFrame:UpdateHealth()
             self.lastHealthPercent = 0
         end
     elseif UnitIsGhost(unit) then
-        healthText:SetText(colorize("Ghost", 1, 0.3, 0.3))
-        missingHealthText:SetText("")
+        setText(healthText, colorize("Ghost", 1, 0.3, 0.3))
+        setText(missingHealthText, "")
         self:SetHealthBarValue(0)
         self.powerBar:SetValue(0)
     else -- Unit Not Dead
@@ -621,7 +637,8 @@ function PTUnitFrame:UpdateHealth()
 
         local missingHealth = math.floor(maxHealth - currentHealth)
 
-        if self:ShouldShowMissingHealth() then
+        showMissing = self:ShouldShowMissingHealth(currentHealth, maxHealth)
+        if showMissing then
             local missingHealthStr
             if profile.MissingHealthDisplay == "-Health" then
                 missingHealthStr = "-"..missingHealth
@@ -638,34 +655,42 @@ function PTUnitFrame:UpdateHealth()
             end
         end
 
-        healthText:SetText(text)
-        missingHealthText:SetText(missingText)
+        setText(healthText, text)
+        setText(missingHealthText, missingText)
 
         self:SetHealthBarValue(currentHealth / maxHealth)
+        local cache = self:GetCache()
+        local spirit = cache:HasBuffIDOrName(27827, "Spirit of Redemption")
         if not fake then
             self.shownHealth = currentHealth
             self.shownMaxHealth = maxHealth
-            self.shownHealthAuras = self:GetCache().AurasVersion
+            self.shownDebuffType = self:GetTrackedDebuffType(enemy)
+            self.shownFeign = cache:HasBuffIDOrName(5384, "Feign Death")
+            self.shownSpirit = spirit
             self.shownName = unitName
             self.shownHealthEnemy = enemy
             self.shownCharmed = UnitIsCharmed(unit)
         end
 
         local healthPercent = (currentHealth / maxHealth) * 100
-        if healthPercent < self.lastHealthPercent - profile.FlashThreshold and not self:IsEnemy() then
+        if healthPercent < self.lastHealthPercent - profile.FlashThreshold and not enemy then
             self:Flash()
         end
         self.lastHealthPercent = healthPercent
 
-        if self:GetCache():HasBuffIDOrName(27827, "Spirit of Redemption") then
-            healthText:SetText(colorize("Spirit", 1, 0.3, 0.3))
+        if spirit then
+            setText(healthText, colorize("Spirit", 1, 0.3, 0.3))
         end
     end
 
-    self:UpdateOpacity()
-    self:AdjustHealthPosition()
+    self:AdjustHealthPosition(showMissing)
 end
 
+local healthBackgrounds = {
+    ["Normal"] = {0.5, 0.5, 0.5, 0.25},
+    ["Low"] = {1, 0.4, 0.4, 0.25},
+    ["Empty"] = {0.5, 0.5, 0.5, 0.5}
+}
 local greenToRedColors = {{1, 0, 0}, {1, 0.3, 0}, {1, 1, 0}, {0.6, 0.92, 0}, {0, 0.8, 0}}
 function PTUnitFrame:SetHealthBarValue(value)
     local unit = self.unit
@@ -684,6 +709,7 @@ function PTUnitFrame:SetHealthBarValue(value)
     local healthIncDirectMaxRatio = 0
 
     if incomingHealing > 0 then
+        self.showsIncoming = true
         healthIncMaxRatio = value + (incomingHealing / self:GetMaxHealth())
         healthIncDirectMaxRatio = value + (incomingDirectHealing / self:GetMaxHealth())
         incomingHealthBar:SetValue(healthIncMaxRatio)
@@ -713,13 +739,14 @@ function PTUnitFrame:SetHealthBarValue(value)
         else
             incomingHealText:SetText("")
         end
-    else -- No incoming healing
+        incomingHealthBar:SetAlpha(0.35)
+        incomingDirectHealthBar:SetAlpha(0.4)
+    elseif self.showsIncoming ~= false then -- No incoming healing
+        self.showsIncoming = false
         incomingHealthBar:SetValue(0)
         incomingDirectHealthBar:SetValue(0)
         incomingHealText:SetText("")
     end
-    incomingHealthBar:SetAlpha(0.35)
-    incomingDirectHealthBar:SetAlpha(0.4)
 
     local r, g, b
     
@@ -753,30 +780,42 @@ function PTUnitFrame:SetHealthBarValue(value)
         end
     end
     healthBar:SetStatusBarColor(r, g, b)
-    incomingHealthBar:SetStatusBarColor(0, 0.8, 0)
-    incomingDirectHealthBar:SetStatusBarColor(0, 0.8, 0)
 
     local feign = self:GetCache():HasBuffIDOrName(5384, "Feign Death")
-    local bg = healthBar.background
+    local background = "Normal"
     if value == 0 and not feign then
-        bg:SetTexture(0.5, 0.5, 0.5, 0.5)
+        background = "Empty"
     elseif value < 0.3 and not enemy and not feign then
-        bg:SetTexture(1, 0.4, 0.4, 0.25)
-    else
-        bg:SetTexture(0.5, 0.5, 0.5, 0.25)
+        background = "Low"
+    end
+    if self.shownBackground ~= background then
+        self.shownBackground = background
+        local color = healthBackgrounds[background]
+        healthBar.background:SetTexture(color[1], color[2], color[3], color[4])
+    end
+end
+
+-- Returns the dispellable debuff type that colors the unit, or nil if none. Enemies don't display debuff colors.
+function PTUnitFrame:GetTrackedDebuffType(enemy)
+    if enemy then
+        return
+    end
+    local types = self:GetTrackedDebuffTypes()
+    if next(types) then
+        for _, trackedDebuffType in ipairs(PuppeteerSettings.TrackedDebuffTypes) do
+            if types[trackedDebuffType] then
+                return trackedDebuffType
+            end
+        end
     end
 end
 
 -- Returns the r, g, b of the current dispellable debuff color, or nil if none
 function PTUnitFrame:GetDebuffColor()
-    local enemy = self:IsEnemy()
-    if not enemy then -- Do not display debuff colors for enemies
-        for _, trackedDebuffType in ipairs(PuppeteerSettings.TrackedDebuffTypes) do
-            if self:GetTrackedDebuffTypes()[trackedDebuffType] then
-                local debuffTypeColor = PuppeteerSettings.DebuffTypeColors[trackedDebuffType]
-                return debuffTypeColor[1], debuffTypeColor[2], debuffTypeColor[3]
-            end
-        end
+    local debuffType = self:GetTrackedDebuffType(self:IsEnemy())
+    if debuffType then
+        local debuffTypeColor = PuppeteerSettings.DebuffTypeColors[debuffType]
+        return debuffTypeColor[1], debuffTypeColor[2], debuffTypeColor[3]
     end
 
     local fake = self:IsFake()
@@ -798,7 +837,7 @@ function PTUnitFrame:UpdatePower()
 
     if not UnitExists(self.unit) and not fake then
         powerBar:SetValue(0)
-        self.powerText:SetText("")
+        setText(self.powerText, "")
         return
     end
     
@@ -817,7 +856,7 @@ function PTUnitFrame:UpdatePower()
         end
         text = math.floor((currentPower / maxPower) * 100).."%"
     end
-    self.powerText:SetText(text)
+    setText(self.powerText, text)
 end
 
 AuraTooltip = CreateFrame("GameTooltip", "PTAuraTooltip", UIParent, "GameTooltipTemplate")
@@ -846,97 +885,202 @@ end
 function PTUnitFrame:AllocateAura()
     local frame = CreateFrame("Frame", nil, self.auraPanel)
     frame.unitFrame = self
-    
+    frame:SetAlpha(self.auraPanel:GetAlpha())
     local icon = frame:CreateTexture(nil, "ARTWORK")
-    local border = frame:CreateTexture(nil, "OVERLAY")
-    border:SetTexture("Interface\\Buttons\\UI-Debuff-Overlays")
-    border:SetTexCoord(0.296875, 0.5703125, 0, 0.515625)
-    border:SetPoint("TOPLEFT", icon, "TOPLEFT", -0.5, 0.5)
-    border:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 0.5, -0.5)
-    local stackText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    stackText:SetTextColor(1, 1, 1)
-
-    -- Duration display, only used when SuperWoW is present
-    if util.IsSuperWowPresent() then
-        local duration = CreateFrame("Model", nil, frame, "CooldownFrameTemplate")
-        duration.noCooldownCount = true
-        duration:SetAlpha(0.8)
-        local durationOverlayFrame = CreateFrame("Frame", nil, frame)
-        durationOverlayFrame:SetFrameLevel(durationOverlayFrame:GetFrameLevel() + 1)
-        local durationText = durationOverlayFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-        durationText:SetPoint("BOTTOMLEFT", durationOverlayFrame, "BOTTOMLEFT", 0, 0)
-        durationText.SetSeconds = function(self, seconds)
-            self.seconds = seconds
-            if seconds == nil then
-                self:SetText("")
-                return
-            end
-            self:SetText(seconds <= 60 and seconds or math.ceil(seconds / 60).."m")
-            self:SetFont("Fonts\\FRIZQT__.TTF", math.ceil(frame:GetHeight() * 
-                (seconds < 540 and (seconds < 10 and 0.6 or 0.45) or 0.35)), "OUTLINE")
-        end
-        duration.UpdateText = function()
-            local seconds = duration.seconds
-            local secondsPrecise = duration.secondsPrecise
-            durationText:SetSeconds(seconds)
-            if seconds <= AURA_DURATION_TEXT_FLASH_THRESHOLD then
-                durationText:SetTextColor(
-                    util.InterpolateColorsNoTable(durationTextFlashColorsRange[seconds], 
-                    secondsPrecise - seconds))
-            elseif seconds <= AURA_DURATION_TEXT_LOW_THRESHOLD then
-                durationText:SetTextColor(1, 1, 0.25)
-            else
-                durationText:SetTextColor(1, 1, 1)
-            end
-            duration:SetScript("OnUpdate", nil)
-        end
-        local SetSequenceTime = duration.SetSequenceTime
-        local GetTime = GetTime
-        duration:SetScript("OnUpdateModel", function()
-            if duration.stopping == 0 then
-                duration:SetAlpha(0.8)
-                local time = GetTime()
-                local progress = (time - duration.start) / duration.duration
-                if progress < 1.0 then
-                    SetSequenceTime(duration, 0, 1000 - (progress * 1000))
-                    local secondsPrecise = duration.start - time + duration.duration
-                    local seconds = math.floor(secondsPrecise)
-                    if seconds <= (duration.displayAt or AURA_DURATION_TEXT_FLASH_THRESHOLD) then
-                        if durationText.seconds ~= seconds or seconds <= AURA_DURATION_TEXT_FLASH_THRESHOLD then
-                            -- You don't want to know why it's gotta be done like this..
-                            -- (If you're insane and you do, it's because otherwise the text will disappear for one frame otherwise)
-                            duration.seconds = seconds
-                            duration.secondsPrecise = secondsPrecise
-                            duration:SetScript("OnUpdate", duration.UpdateText)
-                        end
-                    elseif durationText.seconds ~= nil then
-                        durationText:SetSeconds(nil)
-                    end
-                    return
-                end
-                durationText:SetSeconds(nil)
-                SetSequenceTime(duration, 0, 0)
-            end
-        end)
-        return {["frame"] = frame, ["icon"] = icon, ["border"] = border, ["stackText"] = stackText, ["overlay"] = durationOverlayFrame, 
-            ["durationText"] = durationText, ["duration"] = duration}
-    end
-    return {["frame"] = frame, ["icon"] = icon, ["border"] = border, ["stackText"] = stackText}
+    icon:SetAllPoints(frame)
+    local component = {["frame"] = frame, ["icon"] = icon}
+    frame.aura = component
+    return component
 end
 
--- Get an icon from the available pool. Automatically inserts into the used pool.
-function PTUnitFrame:GetUnusedAura()
+-- Shows the border in the color, or hides it if there's none. The border is made the first time it shows.
+local function setAuraBorder(component, r, g, b)
+    if component.borderR == r and component.borderG == g and component.borderB == b then
+        return
+    end
+    component.borderR, component.borderG, component.borderB = r, g, b
+    local border = component.border
+    if not r then
+        border:Hide()
+        return
+    end
+    if not border then
+        local icon = component.icon
+        border = component.frame:CreateTexture(nil, "OVERLAY")
+        border:SetTexture("Interface\\Buttons\\UI-Debuff-Overlays")
+        border:SetTexCoord(0.296875, 0.5703125, 0, 0.515625)
+        border:SetPoint("TOPLEFT", icon, "TOPLEFT", -0.5, 0.5)
+        border:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 0.5, -0.5)
+        component.border = border
+    end
+    border:Show()
+    border:SetVertexColor(r, g, b)
+end
+
+-- Shows the number of stacks if there's more than one. The text is made the first time it shows.
+local function setAuraStacks(component, stacks, size)
+    if stacks <= 1 then
+        if component.stackText then
+            setText(component.stackText, "")
+        end
+        return
+    end
+    local stackText = component.stackText
+    if not stackText then
+        stackText = component.frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        stackText:SetTextColor(1, 1, 1)
+        stackText:SetPoint("CENTER", component.frame, "CENTER", 0, 0)
+        component.stackText = stackText
+    end
+    stackText:SetFont("Fonts\\FRIZQT__.TTF", math.ceil(size * (stacks < 10 and 0.75 or 0.6)))
+    setText(stackText, stacks)
+end
+
+-- Makes the duration display of an aura icon. Few auras have a known duration, so this waits for one that does.
+local function allocateDuration(component)
+    local frame = component.frame
+    local duration = CreateFrame("Model", nil, frame, "CooldownFrameTemplate")
+    duration.noCooldownCount = true
+    duration:SetAllPoints()
+    duration:SetAlpha(0.8)
+    local durationOverlayFrame = CreateFrame("Frame", nil, frame)
+    durationOverlayFrame:SetFrameLevel(durationOverlayFrame:GetFrameLevel() + 1)
+    durationOverlayFrame:SetAllPoints()
+    durationOverlayFrame:SetAlpha(frame:GetAlpha())
+    local durationText = durationOverlayFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    durationText:SetPoint("BOTTOMLEFT", durationOverlayFrame, "BOTTOMLEFT", 0, 0)
+    durationText.SetSeconds = function(self, seconds)
+        if self.seconds == seconds then
+            return
+        end
+        self.seconds = seconds
+        if seconds == nil then
+            self:SetText("")
+            return
+        end
+        self:SetText(seconds <= 60 and seconds or math.ceil(seconds / 60).."m")
+        self:SetFont("Fonts\\FRIZQT__.TTF", math.ceil(frame:GetHeight() * 
+            (seconds < 540 and (seconds < 10 and 0.6 or 0.45) or 0.35)), "OUTLINE")
+    end
+    local function setTextUpdating(updating)
+        if duration.updatingText ~= updating then
+            duration.updatingText = updating
+            duration:SetScript("OnUpdate", updating and duration.UpdateText or nil)
+        end
+    end
+    duration.SetTextUpdating = setTextUpdating
+    duration.UpdateText = function()
+        local seconds = duration.seconds
+        durationText:SetSeconds(seconds)
+        if seconds <= AURA_DURATION_TEXT_FLASH_THRESHOLD then -- The color changes every frame, so keep updating
+            durationText:SetTextColor(
+                util.InterpolateColorsNoTable(durationTextFlashColorsRange[seconds], 
+                duration.secondsPrecise - seconds))
+            return
+        elseif seconds <= AURA_DURATION_TEXT_LOW_THRESHOLD then
+            durationText:SetTextColor(1, 1, 0.25)
+        else
+            durationText:SetTextColor(1, 1, 1)
+        end
+        setTextUpdating(false)
+    end
+    local SetSequenceTime = duration.SetSequenceTime
+    local SetAlpha = duration.SetAlpha
+    local GetTime = GetTime
+    local floor = math.floor
+    -- Runs each frame for each icon with a timer. The model's clock runs on by itself, so it has to be set every time.
+    duration:SetScript("OnUpdateModel", function()
+        if duration.stopping ~= 0 then
+            return
+        end
+        SetAlpha(duration, 0.8)
+        local left = duration.endTime - GetTime()
+        if left > 0 then
+            SetSequenceTime(duration, 0, left * duration.sequenceRate)
+            if left < duration.textFrom then
+                local seconds = floor(left)
+                if durationText.seconds ~= seconds or seconds <= AURA_DURATION_TEXT_FLASH_THRESHOLD then
+                    -- The text has to be set in OnUpdate, otherwise it disappears for one frame
+                    duration.seconds = seconds
+                    duration.secondsPrecise = left
+                    setTextUpdating(true)
+                end
+            elseif durationText.seconds ~= nil then
+                durationText:SetSeconds(nil)
+            end
+            return
+        end
+        setTextUpdating(false)
+        durationText:SetSeconds(nil)
+        SetSequenceTime(duration, 0, 0)
+    end)
+    component.duration = duration
+    component.durationText = durationText
+end
+
+local function stopAuraTimer(component)
+    if component.timing then
+        component.timing = false
+        component.duration.SetTextUpdating(false)
+        component.durationText:SetSeconds(nil)
+        CooldownFrame_SetTimer(component.duration, 0, 0, 0)
+    end
+end
+
+local function startAuraTimer(component, time, size)
+    if not component.duration then
+        allocateDuration(component)
+    end
+    local durationUI = component.duration
+    local duration = time.duration
+    component.timing = true
+    if component.durationSize ~= size then
+        component.durationSize = size
+        durationUI:SetScale(size * 0.0275)
+    end
+    CooldownFrame_SetTimer(durationUI, time.startTime, duration, 1)
+    durationUI.endTime = time.endTime
+    durationUI.sequenceRate = 1000 / duration -- The sequence lasts 1000, and is played backwards
+
+    if duration < 60 then
+        durationUI.displayAt = PTOptions.ShowAuraTimesAt.Short
+    elseif duration <= 60 * 2 then
+        durationUI.displayAt = PTOptions.ShowAuraTimesAt.Medium
+    else
+        durationUI.displayAt = PTOptions.ShowAuraTimesAt.Long
+    end
+    durationUI.textFrom = durationUI.displayAt + 1
+
+    -- To prevent having a frame where the duration is not updated
+    durationUI.SetTextUpdating(false)
+    component.durationText:SetSeconds(nil)
+    util.CallWithThis(durationUI, durationUI:GetScript("OnUpdateModel"))
+end
+
+-- Get an icon from the available pool, and show it. Type is "Buff" or "Debuff".
+function PTUnitFrame:GetUnusedAura(type)
     local aura
-    if table.getn(self.auraIconPool) > 0 then
-        aura = table.remove(self.auraIconPool, table.getn(self.auraIconPool))
+    local pool = self.auraIconPool
+    if table.getn(pool) > 0 then
+        aura = table.remove(pool)
     else
         aura = self:AllocateAura()
     end
-    aura.frame:SetAlpha(aura.frame:GetParent():GetAlpha())
-    aura.button = self:GetUnusedAuraButton()
-    aura.button.AuraOwner = aura
-    aura.button:Show()
-    table.insert(self.auraIcons, aura)
+    local frame = aura.frame
+    if frame.auraType ~= type then
+        frame.auraType = type
+        frame:ClearAllPoints()
+        aura.shownOffset = nil
+    end
+    frame:Show()
+    local button = aura.button
+    if not button then
+        button = self:GetUnusedAuraButton()
+        button.AuraOwner = aura
+        button:SetAllPoints(frame)
+        aura.button = button
+    end
+    button:Show()
     return aura
 end
 
@@ -1006,54 +1150,35 @@ function PTUnitFrame.AuraButton_OnLeave()
     this.unitFrame.button:GetScript("OnLeave")()
 end
 
-function PTUnitFrame:ReleaseAuras()
-    if table.getn(self.auraIcons) == 0 then
-        return
-    end
-    -- Release all icons back to the icon pool
-    for _, aura in ipairs(self.auraIcons) do
-        local frame = aura.frame
-        frame:Hide()
-        frame:ClearAllPoints()
-
-        local icon = aura.icon
-        icon:ClearAllPoints()
-
-        local stackText = aura.stackText
-        stackText:ClearAllPoints()
-        stackText:SetText("")
+-- Releases the icons past the count back to the icon pool
+function PTUnitFrame:ReleaseAuras(icons, count)
+    for i = table.getn(icons), count + 1, -1 do
+        local aura = icons[i]
+        icons[i] = nil
+        aura.frame:Hide()
+        stopAuraTimer(aura)
+        aura.shownSerial = nil
 
         local button = aura.button
-        aura.button = nil
-        button.AuraOwner = nil
-        if not button.IsHeld then -- Don't release button if the user is currently holding it
-            button:ClearAllPoints()
+        if button.IsHeld then -- The user is currently holding it, so it's pooled once let go
+            button.AuraOwner = nil
+            aura.button = nil
+        else
             button:Hide()
-            table.insert(self.auraButtonPool, button)
         end
-
-        if util.IsSuperWowPresent() then
-            aura.durationText:SetSeconds(nil)
-            CooldownFrame_SetTimer(aura.duration, 0, 0, 0)
-        end
-
         table.insert(self.auraIconPool, aura)
     end
-    self.auraIcons = compost:Erase(self.auraIcons)
+    table.setn(icons, count)
 end
 
-do
-    local trackedBuffs = PuppeteerSettings.TrackedBuffs
-    function PTUnitFrame.BuffSorter(a, b)
-        return trackedBuffs[a.name] < trackedBuffs[b.name]
-    end
+-- Whether a tracked aura displays before another. Auras of the same name are ordered by index.
+local trackedBuffs = PuppeteerSettings.TrackedBuffs
+local function buffSorter(a, b)
+    return trackedBuffs[a.name] < trackedBuffs[b.name]
 end
-
-do
-    local trackedDebuffs = PuppeteerSettings.TrackedDebuffs
-    function PTUnitFrame.DebuffSorter(a, b)
-        return trackedDebuffs[a.name] < trackedDebuffs[b.name]
-    end
+local trackedDebuffs = PuppeteerSettings.TrackedDebuffs
+local function debuffSorter(a, b)
+    return trackedDebuffs[a.name] < trackedDebuffs[b.name]
 end
 local enemyDebuffSorter = function(a, b)
     if a.time and not b.time then
@@ -1083,43 +1208,20 @@ function PTUnitFrame:RefreshAuras()
     self:UpdateAuras()
 end
 
-local function showsAura(component, aura, type)
-    local time = aura.time
-    return component.frame.auraType == type and component.shownTexture == aura.texture
-        and component.shownStacks == aura.stacks and component.shownName == aura.name and component.shownType == aura.type
-        and component.shownStart == (time and time.startTime) and component.shownDuration == (time and time.duration)
-        and component.shownOwner == (time and time.owner)
+-- Inserts the aura into the sorted array of the count, after those it doesn't come before
+local function insertSorted(auras, count, aura, comesBefore)
+    local i = count
+    while i > 0 and comesBefore(aura, auras[i]) do
+        auras[i + 1] = auras[i]
+        i = i - 1
+    end
+    auras[i + 1] = aura
 end
 
--- If the icons displayed are the ones these auras need, points them at the auras and returns true
-function PTUnitFrame:ReuseAuras(buffs, debuffs, yOffset, size, spacing)
-    local icons = self.auraIcons
-    local buffCount = table.getn(buffs)
-    local count = buffCount + table.getn(debuffs)
-    if table.getn(icons) ~= count then
-        return false
-    end
-    if count == 0 then
-        return true
-    end
-    if self.iconsBuffCount ~= buffCount or self.iconsYOffset ~= yOffset or self.iconsSize ~= size
-            or self.iconsSpacing ~= spacing or self.iconsEnemy ~= self.shownAurasEnemy then
-        return false
-    end
-    for i = 1, count do
-        local isBuff = i <= buffCount
-        if not showsAura(icons[i], isBuff and buffs[i] or debuffs[i - buffCount], isBuff and "Buff" or "Debuff") then
-            return false
-        end
-    end
-    for i = 1, count do
-        local aura = i <= buffCount and buffs[i] or debuffs[i - buffCount]
-        local frame = icons[i].frame
-        frame.auraData = aura
-        frame.auraIndex = aura.index
-    end
-    return true
-end
+-- Reused by each redraw
+local shownBuffs = {}
+local shownDebuffs = {}
+local typedDebuffs = {}
 
 function PTUnitFrame:UpdateAuras()
     Puppeteer.StartTiming("UFUpdateAuras")
@@ -1133,7 +1235,8 @@ function PTUnitFrame:UpdateAuras()
     self.shownAurasInCombat = UnitAffectingCombat("player")
 
     if profile.AuraTracker.Height < 1 then
-        self:ReleaseAuras()
+        self:ReleaseAuras(self.buffIcons, 0)
+        self:ReleaseAuras(self.debuffIcons, 0)
         return
     end
 
@@ -1149,48 +1252,49 @@ function PTUnitFrame:UpdateAuras()
         end
     end
     
-    local trackedBuffs = PuppeteerSettings.TrackedBuffs
     local combatHiddenBuffs = PuppeteerSettings.CombatHiddenBuffs
     local alwaysHiddenBuffs = PuppeteerSettings.AlwaysHiddenBuffs
-    local inCombat = not enemy and UnitAffectingCombat("player")
+    local inCombat = self.shownAurasInCombat
 
-    local buffs = compost:GetTable() -- Buffs that are tracked because of matching name
-    for name, array in pairs(cache.BuffsMap) do
-        if (trackedBuffs[name] or enemy)
-                and not (inCombat and combatHiddenBuffs[name])
-                and not (not enemy and alwaysHiddenBuffs[name]) then
-            util.AppendArrayElements(buffs, array)
+    local buffs, buffCount = shownBuffs, 0
+    local cachedBuffs = cache.Buffs
+    for i = 1, table.getn(cachedBuffs) do
+        local buff = cachedBuffs[i]
+        local name = buff.name
+        if enemy then
+            buffCount = buffCount + 1
+            buffs[buffCount] = buff
+        elseif trackedBuffs[name] and not (inCombat and combatHiddenBuffs[name]) and not alwaysHiddenBuffs[name] then
+            insertSorted(buffs, buffCount, buff, buffSorter)
+            buffCount = buffCount + 1
         end
     end
 
-    if not enemy then
-        table.sort(buffs, self.BuffSorter)
-    end
-    
-
-    local trackedDebuffs = PuppeteerSettings.TrackedDebuffs
     local trackedDebuffTypes = PuppeteerSettings.TrackedDebuffTypesSet
-
-    local debuffs = compost:GetTable() -- Debuffs that are tracked because of matching name, later combined with typed debuffs
-    local typedDebuffs = compost:GetTable() -- Debuffs that are tracked because it's a tracked type (like "Magic" or "Disease")
-    for name, array in pairs(cache.DebuffsMap) do
-        if trackedDebuffs[name] or enemy then
-            util.AppendArrayElements(debuffs, array)
-        else
-            -- Check if debuff is a tracked type
-            for _, debuff in ipairs(array) do
-                if trackedDebuffTypes[debuff.type] then
-                    table.insert(typedDebuffs, debuff)
-                end
+    local debuffs, debuffCount = shownDebuffs, 0 -- Tracked by name, followed by those that are only of a tracked type
+    local typedCount = 0
+    local cachedDebuffs = cache.Debuffs
+    for i = 1, table.getn(cachedDebuffs) do
+        local debuff = cachedDebuffs[i]
+        if enemy then
+            if util.IsSuperWowPresent() then
+                insertSorted(debuffs, debuffCount, debuff, enemyDebuffSorter)
+            else
+                debuffs[debuffCount + 1] = debuff
             end
+            debuffCount = debuffCount + 1
+        elseif trackedDebuffs[debuff.name] then
+            insertSorted(debuffs, debuffCount, debuff, debuffSorter)
+            debuffCount = debuffCount + 1
+        elseif trackedDebuffTypes[debuff.type] then
+            typedCount = typedCount + 1
+            typedDebuffs[typedCount] = debuff
         end
     end
-
-    if not enemy then
-        table.sort(debuffs, self.DebuffSorter)
-        util.AppendArrayElements(debuffs, typedDebuffs)
-    elseif util.IsSuperWowPresent() then
-        table.sort(debuffs, enemyDebuffSorter)
+    for i = 1, typedCount do
+        debuffCount = debuffCount + 1
+        debuffs[debuffCount] = typedDebuffs[i]
+        typedDebuffs[i] = nil
     end
 
     local auraTrackerProps = profile.AuraTracker
@@ -1199,7 +1303,7 @@ function PTUnitFrame:UpdateAuras()
     local origSize = auraSize
     local spacing = profile.TrackedAurasSpacing
     local origSpacing = spacing
-    local auraCount = table.getn(buffs) + table.getn(debuffs)
+    local auraCount = buffCount + debuffCount
 
     -- If there's not enough space, shrink until all auras fit
     while ((auraSize * auraCount) + (spacing * (auraCount - 1)) > width) and auraSize >= 1 do
@@ -1208,29 +1312,8 @@ function PTUnitFrame:UpdateAuras()
     end
 
     local yOffset = profile.TrackedAurasAlignment == "TOP" and 0 or origSize - auraSize
-    if not self:ReuseAuras(buffs, debuffs, yOffset, auraSize, spacing) then
-        self:ReleaseAuras()
-        local xOffset = 0
-        for _, buff in ipairs(buffs) do
-            local aura = self:GetUnusedAura()
-            self:CreateAura(aura, buff, xOffset, -yOffset, "Buff", auraSize)
-            xOffset = xOffset + auraSize + spacing
-        end
-        xOffset = 0
-        for _, debuff in ipairs(debuffs) do
-            local aura = self:GetUnusedAura()
-            self:CreateAura(aura, debuff, xOffset, -yOffset, "Debuff", auraSize)
-            xOffset = xOffset - auraSize - spacing
-        end
-        self.iconsBuffCount = table.getn(buffs)
-        self.iconsYOffset = yOffset
-        self.iconsSize = auraSize
-        self.iconsSpacing = spacing
-        self.iconsEnemy = enemy
-    end
-    compost:Reclaim(buffs)
-    compost:Reclaim(debuffs)
-    compost:Reclaim(typedDebuffs)
+    self:ShowAuras(self.buffIcons, "Buff", buffs, buffCount, yOffset, auraSize, spacing)
+    self:ShowAuras(self.debuffIcons, "Debuff", debuffs, debuffCount, yOffset, auraSize, spacing)
     Puppeteer.EndTiming("UFUpdateAuras")
 end
 
@@ -1305,90 +1388,86 @@ local selfBorderedBuffs = util.ToSet({
     "Regrowth",
     "Blessing of Sacrifice", "Hand of Sacrifice"
 })
-function PTUnitFrame:CreateAura(component, aura, xOffset, yOffset, type, size)
+-- Makes the icons of the type display the auras, changing only what's different. Empties the array of auras.
+function PTUnitFrame:ShowAuras(icons, type, auras, count, yOffset, size, spacing)
+    for i = 1, count do
+        local component = icons[i]
+        if not component then
+            component = self:GetUnusedAura(type)
+            icons[i] = component
+        end
+        local offset = (i - 1) * (size + spacing)
+        if component.shownOffset ~= offset or component.shownYOffset ~= yOffset then
+            component.shownOffset = offset
+            component.shownYOffset = yOffset
+            if type == "Buff" then
+                component.frame:SetPoint("TOPLEFT", offset, -yOffset)
+            else
+                component.frame:SetPoint("TOPRIGHT", -offset, -yOffset)
+            end
+        end
+        self:SetAura(component, auras[i], type, size)
+        auras[i] = nil
+    end
+    if table.getn(icons) > count then
+        self:ReleaseAuras(icons, count)
+    else
+        table.setn(icons, count)
+    end
+end
+
+function PTUnitFrame:SetAura(component, aura, type, size)
     local stacks = aura.stacks
     local name = aura.name
+    local time = aura.time
+    local enemy = self.shownAurasEnemy
     local frame = component.frame
-    frame:SetWidth(size)
-    frame:SetHeight(size)
-    frame:SetPoint(type == "Buff" and "TOPLEFT" or "TOPRIGHT", xOffset, yOffset)
-    frame:Show()
-    frame.unitFrame = self
-    frame.aura = component
     frame.auraData = aura
     frame.auraIndex = aura.index
-    frame.auraType = type
-    component.shownTexture = aura.texture
-    component.shownStacks = stacks
+    if component.shownName == name and component.shownSerial == aura.timeSerial and component.shownStacks == stacks
+            and component.shownTexture == aura.texture and component.shownType == aura.type
+            and component.shownSize == size and component.shownEnemy == enemy then
+        return
+    end
     component.shownName = name
+    component.shownSerial = aura.timeSerial
+    component.shownStacks = stacks
     component.shownType = aura.type
-    component.shownStart = aura.time and aura.time.startTime
-    component.shownDuration = aura.time and aura.time.duration
-    component.shownOwner = aura.time and aura.time.owner
+    component.shownEnemy = enemy
 
-    local icon = component.icon
-    icon:SetAllPoints(frame)
-    icon:SetTexture(aura.texture)
-
-    local button = component.button
-    button:SetAllPoints(frame)
-
-    if util.IsSuperWowPresent() then
-        local overlay = component.overlay
-        overlay:SetAllPoints()
-
-        local duration = component.duration
-        duration:SetAllPoints()
-        duration:SetScale(size * 0.0275)
+    if component.shownSize ~= size then
+        component.shownSize = size
+        frame:SetWidth(size)
+        frame:SetHeight(size)
     end
-    
-    if stacks > 1 then
-        local stackText = component.stackText
-        stackText:SetPoint("CENTER", frame, "CENTER", 0, 0)
-        stackText:SetFont("Fonts\\FRIZQT__.TTF", math.ceil(size * (stacks < 10 and 0.75 or 0.6)))
-        stackText:SetText(stacks)
+    if component.shownTexture ~= aura.texture then
+        component.shownTexture = aura.texture
+        component.icon:SetTexture(aura.texture)
     end
+    setAuraStacks(component, stacks, size)
 
+    local ownTime = time and UnitIsUnit(time.owner, "player")
     if type == "Buff" then
-        if selfBorderedBuffs[aura.name] and aura.time and UnitIsUnit(aura.time.owner, "player") then
-            local border = component.border
-            border:Show()
-            border:SetVertexColor(1, 1, 0)
+        if ownTime and selfBorderedBuffs[name] then
+            setAuraBorder(component, 1, 1, 0)
         else
-            component.border:Hide()
+            setAuraBorder(component)
         end
+    elseif ownTime and enemy then
+        setAuraBorder(component, 1, 1, 0)
     else
-        local border = component.border
-        border:Show()
         local color = debuffTypeBorderColors[aura.type] or debuffTypeBorderColors["Other"]
-        if aura.time and UnitIsUnit(aura.time.owner, "player") and self:IsEnemy() then
-            border:SetVertexColor(1, 1, 0)
-        else
-            border:SetVertexColor(color[1], color[2], color[3])
-        end
+        setAuraBorder(component, color[1], color[2], color[3])
     end
 
-    if aura.time then
-        local startTime = aura.time.startTime
-        local endTime = aura.time.endTime
-        local duration = aura.time.duration
-        if endTime - GetTime() > -4 then -- Don't display duration if the predicted time has lapsed
-            local durationUI = component.duration
+    if time and time.endTime - GetTime() > -4 then -- Don't display duration if the predicted time has lapsed
+        startAuraTimer(component, time, size)
+    else
+        stopAuraTimer(component)
+    end
 
-            CooldownFrame_SetTimer(durationUI, startTime, duration, 1)
-
-            if duration < 60 then
-                durationUI.displayAt = PTOptions.ShowAuraTimesAt.Short
-            elseif duration <= 60 * 2 then
-                durationUI.displayAt = PTOptions.ShowAuraTimesAt.Medium
-            else
-                durationUI.displayAt = PTOptions.ShowAuraTimesAt.Long
-            end
-
-            -- To prevent having a frame where the duration is not updated
-            component.durationText:SetSeconds(nil)
-            util.CallWithThis(durationUI, durationUI:GetScript("OnUpdateModel"))
-        end
+    if AuraTooltip:IsVisible() and AuraTooltip:IsOwned(frame) then -- The icon under the cursor became another aura's
+        self:ApplyAuraTooltip(frame)
     end
 end
 
@@ -1468,12 +1547,14 @@ function PTUnitFrame:Initialize()
     incomingHealthBar:SetStatusBarTexture(PT.BarStyles[profile.HealthBarStyle])
     incomingHealthBar:SetMinMaxValues(0, 1)
     incomingHealthBar:SetFrameLevel(healthBar:GetFrameLevel() - 1)
+    incomingHealthBar:SetStatusBarColor(0, 0.8, 0)
 
     local incomingDirectHealthBar = CreateFrame("StatusBar", "$parentIncomingDirectHealthBar", container)
     self.incomingDirectHealthBar = incomingDirectHealthBar
     incomingDirectHealthBar:SetStatusBarTexture(PT.BarStyles[profile.HealthBarStyle])
     incomingDirectHealthBar:SetMinMaxValues(0, 1)
     incomingDirectHealthBar:SetFrameLevel(healthBar:GetFrameLevel() - 1)
+    incomingDirectHealthBar:SetStatusBarColor(0, 0.8, 0)
 
     -- Name Element
 
@@ -1603,6 +1684,8 @@ function PTUnitFrame:Initialize()
     flashTexture:SetTexture(1, 1, 1)
     flashFrame:Hide()
 
+    self.showsIncoming = nil
+    self.shownBackground = nil
     self:SetHealthBarValue(0)
     self:SizeElements()
 end
@@ -1699,11 +1782,14 @@ function PTUnitFrame:SizeElements()
     container:SetHeight(self:GetHeight())
 end
 
-function PTUnitFrame:AdjustHealthPosition()
+function PTUnitFrame:AdjustHealthPosition(showMissing)
     local profile = self:GetProfile()
+    if showMissing == nil then
+        showMissing = self:ShouldShowMissingHealth()
+    end
 
     local healthTexts = profile.HealthTexts
-    local healthTextProps = (self:ShouldShowMissingHealth() and not profile.MissingHealthInline) and 
+    local healthTextProps = (showMissing and not profile.MissingHealthInline) and 
         healthTexts.WithMissing or healthTexts.Normal
     local missingHealthTextProps = healthTexts.Missing
 
