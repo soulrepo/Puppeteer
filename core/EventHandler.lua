@@ -135,6 +135,10 @@ RegisterEventHandler("UNIT_FACTION", function()
     if not IsRelevantUnit(arg1) then
         return
     end
+    local cache = PTUnit.GetCached(arg1)
+    if cache then
+        cache.AurasDirty = true -- The buffs of an enemy can't be seen
+    end
     for ui in UnitFrames(arg1) do
         ui:UpdatePVP()
         QueueAuras(ui) -- A mind controlled unit becomes an enemy, which changes its icons and colors
