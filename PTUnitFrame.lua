@@ -1027,6 +1027,19 @@ local function stopAuraTimer(component)
     end
 end
 
+local function setDurationSize(component, size)
+    if component.duration and component.durationSize ~= size then
+        component.durationSize = size
+        component.duration:SetScale(size * 0.0275)
+        local durationText = component.durationText
+        local seconds = durationText.seconds
+        if seconds then -- The font depends on the size
+            durationText.seconds = nil
+            durationText:SetSeconds(seconds)
+        end
+    end
+end
+
 local function startAuraTimer(component, time, size)
     if not component.duration then
         allocateDuration(component)
@@ -1034,10 +1047,7 @@ local function startAuraTimer(component, time, size)
     local durationUI = component.duration
     local duration = time.duration
     component.timing = true
-    if component.durationSize ~= size then
-        component.durationSize = size
-        durationUI:SetScale(size * 0.0275)
-    end
+    setDurationSize(component, size)
     CooldownFrame_SetTimer(durationUI, time.startTime, duration, 1)
     durationUI.endTime = time.endTime
     durationUI.sequenceRate = 1000 / duration -- The sequence lasts 1000, and is played backwards
@@ -1073,15 +1083,35 @@ function PTUnitFrame:GetUnusedAura(type)
         aura.shownOffset = nil
     end
     frame:Show()
-    local button = aura.button
-    if not button then
-        button = self:GetUnusedAuraButton()
+    self:GiveAuraButton(aura)
+    aura.button:Show()
+    return aura
+end
+
+-- Gives the icon a button, unless it still has one
+function PTUnitFrame:GiveAuraButton(aura)
+    if not aura.button then
+        local button = self:GetUnusedAuraButton()
         button.AuraOwner = aura
-        button:SetAllPoints(frame)
+        button:SetAllPoints(aura.frame)
         aura.button = button
     end
-    button:Show()
-    return aura
+end
+
+-- Makes an icon ahead of time if there are fewer than the count. Returns whether it did.
+function PTUnitFrame:StockAura(count)
+    if table.getn(self.auraIconPool) + table.getn(self.buffIcons) + table.getn(self.debuffIcons) >= count then
+        return false
+    end
+    local aura = self:AllocateAura()
+    aura.frame:Hide()
+    self:GiveAuraButton(aura)
+    aura.button:Hide()
+    if util.IsSuperWowPresent() then
+        allocateDuration(aura)
+    end
+    table.insert(self.auraIconPool, aura)
+    return true
 end
 
 function PTUnitFrame:GetUnusedAuraButton()
@@ -1190,13 +1220,10 @@ local enemyDebuffSorter = function(a, b)
     if not a.time and not b.time then
         return a.name > b.name
     end
-    if UnitIsUnit(a.time.owner, "player") and not UnitIsUnit(b.time.owner, "player") then
-        return true
+    if a.time.own ~= b.time.own then
+        return a.time.own
     end
-    if not UnitIsUnit(a.time.owner, "player") and UnitIsUnit(b.time.owner, "player") then
-        return false
-    end
-    return (a.time.startTime + a.time.duration) < (b.time.startTime + b.time.duration)
+    return a.time.endTime < b.time.endTime
 end
 -- Redraws the auras if they aren't what's displayed already
 function PTUnitFrame:RefreshAuras()
@@ -1424,9 +1451,16 @@ function PTUnitFrame:SetAura(component, aura, type, size)
     local frame = component.frame
     frame.auraData = aura
     frame.auraIndex = aura.index
+    if component.shownSize ~= size then
+        component.shownSize = size
+        frame:SetWidth(size)
+        frame:SetHeight(size)
+        setAuraStacks(component, component.shownStacks or 1, size)
+        setDurationSize(component, size)
+    end
     if component.shownName == name and component.shownSerial == aura.timeSerial and component.shownStacks == stacks
             and component.shownTexture == aura.texture and component.shownType == aura.type
-            and component.shownSize == size and component.shownEnemy == enemy then
+            and component.shownEnemy == enemy then
         return
     end
     component.shownName = name
@@ -1435,18 +1469,13 @@ function PTUnitFrame:SetAura(component, aura, type, size)
     component.shownType = aura.type
     component.shownEnemy = enemy
 
-    if component.shownSize ~= size then
-        component.shownSize = size
-        frame:SetWidth(size)
-        frame:SetHeight(size)
-    end
     if component.shownTexture ~= aura.texture then
         component.shownTexture = aura.texture
         component.icon:SetTexture(aura.texture)
     end
     setAuraStacks(component, stacks, size)
 
-    local ownTime = time and UnitIsUnit(time.owner, "player")
+    local ownTime = time and time.own
     if type == "Buff" then
         if ownTime and selfBorderedBuffs[name] then
             setAuraBorder(component, 1, 1, 0)

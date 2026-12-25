@@ -779,6 +779,7 @@ function CheckGroup()
         PTHealPredict.SetRelevantGUIDs(GuidRoster.GetTrackedGuids())
     end
     RunTrackingScan()
+    StockAuraIcons()
     --EndTiming("CheckGroup")
 end
 

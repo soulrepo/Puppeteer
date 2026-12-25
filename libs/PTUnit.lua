@@ -40,7 +40,7 @@ PTUnit.HasHealingModifier = false
 PTUnit.HasImportantDebuff = false
 
 -- Only used with SuperWoW, managed in AuraTracker.lua
-PTUnit.AuraTimes = {} -- Key: Spell ID | Value: Map of owner to {"startTime", "endTime", "duration", "owner", "serial"}
+PTUnit.AuraTimes = {} -- Key: Spell ID | Value: Map of owner to {"startTime", "endTime", "duration", "owner", "own", "serial"}
 PTUnit.AuraTimesByName = {}
 
 PTUnit.DisplayPVP = false -- This is not the real PVP status of the unit, this is affected by other conditions
@@ -637,6 +637,7 @@ function PTUnit:ApplyTimedAura(spellName, spellID, owner, duration, isNampower)
     entry.endTime = time + duration
     entry.duration = duration
     entry.owner = owner
+    entry.own = UnitIsUnit(owner, "player") and true or false
     entry.ownerName = UnitName(owner)
     entry.nampower = isNampower ~= nil and isNampower ~= false
     entry.serial = nextSerial()

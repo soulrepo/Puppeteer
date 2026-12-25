@@ -64,3 +64,30 @@ function RunUpdateQueue()
     end
 end
 queue:SetScript("OnUpdate", RunUpdateQueue)
+
+-- Makes spare aura icons for the shown unit frames, one each frame. Otherwise a fight's first auras would make hundreds
+-- at once.
+local STOCKED_ICONS = 6
+local stocker = CreateFrame("Frame", "PTIconStocker")
+stocker:Hide()
+local stockIndex = 0
+
+function StockAuraIcons()
+    stockIndex = 0
+    stocker:Show()
+end
+
+stocker:SetScript("OnUpdate", function()
+    while true do
+        stockIndex = stockIndex + 1
+        local ui = AllUnitFrames[stockIndex]
+        if not ui then
+            stocker:Hide()
+            return
+        end
+        if ui:IsShown() and ui:StockAura(STOCKED_ICONS) then
+            stockIndex = stockIndex - 1 -- It may need more
+            return
+        end
+    end
+end)
