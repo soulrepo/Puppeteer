@@ -268,19 +268,22 @@ function PTUnitFrame:UpdateRangeText()
     setText(distanceText, text)
 end
 
-function PTUnitFrame:UpdateOpacity(currentHealth, maxHealth)
+function PTUnitFrame:GetOpacity(currentHealth, maxHealth)
     local profile = self:GetProfile()
-    currentHealth = currentHealth or self:GetCurrentHealth()
-    maxHealth = maxHealth or self:GetMaxHealth()
-    
     local alpha = 1
     if not self.inRange then
         alpha = alpha * (profile.OutOfRangeOpacity / 100)
     end
     if profile.AlertPercent < math.ceil((currentHealth / maxHealth) * 100) and 
-            table.getn(self:GetAfflictedDebuffTypes()) == 0 then
+            not next(self:GetAfflictedDebuffTypes()) then
         alpha = alpha * (profile.NotAlertedOpacity / 100)
     end
+    return alpha
+end
+
+function PTUnitFrame:UpdateOpacity(currentHealth, maxHealth)
+    local alpha = self:GetOpacity(currentHealth or self:GetCurrentHealth(), maxHealth or self:GetMaxHealth())
+    self.shownOpacity = alpha
     self.container:SetAlpha(alpha)
 end
 
@@ -494,6 +497,7 @@ function PTUnitFrame:RefreshHealth()
         local enemy = self:IsEnemy()
         if enemy == self.shownHealthEnemy and UnitIsCharmed(unit) == self.shownCharmed
                 and self:GetTrackedDebuffType(enemy) == self.shownDebuffType
+                and self:GetOpacity(self.shownHealth, self.shownMaxHealth) == self.shownOpacity
                 and cache:HasBuffIDOrName(5384, "Feign Death") == self.shownFeign
                 and cache:HasBuffIDOrName(27827, "Spirit of Redemption") == self.shownSpirit then
             self.healthDirty = false
